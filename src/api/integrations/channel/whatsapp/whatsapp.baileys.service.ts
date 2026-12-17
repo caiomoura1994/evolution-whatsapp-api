@@ -153,6 +153,7 @@ import { PassThrough, Readable } from 'stream';
 import { v4 } from 'uuid';
 
 import { BaileysMessageProcessor } from './baileysMessage.processor';
+import { isLabelReplay, syncLabels } from './label-sync';
 import { useVoiceCallsBaileys } from './voiceCalls/useVoiceCallsBaileys';
 
 export interface ExtendedIMessageKey extends proto.IMessageKey {
@@ -465,6 +466,15 @@ export class BaileysStartupService extends ChannelStartupService {
     }
 
     if (connection === 'open') {
+      if (this.configService.get<Database>('DATABASE').SAVE_DATA.LABELS) {
+        const socket = this.client;
+        // Let the initial app-state sync start before requesting missed label changes.
+        setTimeout(() => {
+          if (socket !== this.client || this.endSession) return;
+          syncLabels(socket).catch(() => this.logger.warn('Failed to sync WhatsApp labels after reconnect'));
+        }, 6000).unref();
+      }
+
       this.instance.wuid = this.client.user.id.replace(/:\d+/, '');
       try {
         const profilePic = await this.profilePicture(this.instance.wuid);
@@ -1812,19 +1822,20 @@ export class BaileysStartupService extends ChannelStartupService {
 
   private readonly labelHandle = {
     [Events.LABELS_EDIT]: async (label: Label) => {
-      this.sendDataWebhook(Events.LABELS_EDIT, { ...label, instance: this.instance.name });
-
-      const labelsRepository = await this.prismaRepository.label.findMany({ where: { instanceId: this.instanceId } });
-
-      const savedLabel = labelsRepository.find((l) => l.labelId === label.id);
-      if (label.deleted && savedLabel) {
-        await this.prismaRepository.label.delete({
-          where: { labelId_instanceId: { instanceId: this.instanceId, labelId: label.id } },
-        });
+      if (!isLabelReplay()) {
         this.sendDataWebhook(Events.LABELS_EDIT, { ...label, instance: this.instance.name });
+      }
+
+      if (label.deleted) {
+        await this.prismaRepository.label.deleteMany({
+          where: { instanceId: this.instanceId, labelId: label.id },
+        });
         return;
       }
 
+      const savedLabel = await this.prismaRepository.label.findUnique({
+        where: { labelId_instanceId: { instanceId: this.instanceId, labelId: label.id } },
+      });
       const labelName = label.name.replace(/[^\x20-\x7E]/g, '');
       if (!savedLabel || savedLabel.color !== `${label.color}` || savedLabel.name !== labelName) {
         if (this.configService.get<Database>('DATABASE').SAVE_DATA.LABELS) {
@@ -1863,6 +1874,8 @@ export class BaileysStartupService extends ChannelStartupService {
         }
       }
 
+      // Reconnecting must not trigger old chat commands in webhook consumers.
+      if (isLabelReplay()) return;
       this.sendDataWebhook(Events.LABELS_ASSOCIATION, {
         instance: this.instance.name,
         type: data.type,
@@ -1995,13 +2008,13 @@ export class BaileysStartupService extends ChannelStartupService {
 
             if (events[Events.LABELS_ASSOCIATION]) {
               const payload = events[Events.LABELS_ASSOCIATION];
-              this.labelHandle[Events.LABELS_ASSOCIATION](payload, database);
+              await this.labelHandle[Events.LABELS_ASSOCIATION](payload, database);
               return;
             }
 
             if (events[Events.LABELS_EDIT]) {
               const payload = events[Events.LABELS_EDIT];
-              this.labelHandle[Events.LABELS_EDIT](payload);
+              await this.labelHandle[Events.LABELS_EDIT](payload);
               return;
             }
           }
