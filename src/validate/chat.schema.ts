@@ -45,6 +45,7 @@ export const readMessageSchema: JSONSchema7 = {
   $id: v4(),
   type: 'object',
   properties: {
+    markChatRead: { type: 'boolean' },
     readMessages: {
       type: 'array',
       minItems: 1,
@@ -52,6 +53,7 @@ export const readMessageSchema: JSONSchema7 = {
       items: {
         properties: {
           id: { type: 'string' },
+          messageTimestamp: { type: 'integer', minimum: 1 },
           fromMe: { type: 'boolean', enum: [true, false] },
           remoteJid: { type: 'string' },
         },

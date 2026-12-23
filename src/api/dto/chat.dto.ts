@@ -67,7 +67,8 @@ class Key {
   remoteJid: string;
 }
 export class ReadMessageDto {
-  readMessages: Key[];
+  readMessages: (Key & { messageTimestamp?: number })[];
+  markChatRead?: boolean;
 }
 
 export class LastMessage {
